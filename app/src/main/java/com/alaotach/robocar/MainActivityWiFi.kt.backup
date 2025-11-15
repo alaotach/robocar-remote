@@ -1,0 +1,349 @@
+package com.alaotach.robocar
+
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import com.alaotach.robocar.ui.theme.RoboCarTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    
+    private lateinit var wifiManager: WiFiManager
+    
+    private var isConnected by mutableStateOf(false)
+    private var ipAddress by mutableStateOf("192.168.4.1") // Default ESP32 AP IP
+    private var port by mutableStateOf("80")
+    private var isConnecting by mutableStateOf(false)
+    
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        
+        wifiManager = WiFiManager()
+        
+        setContent {
+            RoboCarTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    if (isConnected) {
+                        ControllerScreen(
+                            onDisconnect = { disconnectFromServer() },
+                            onCommand = { command -> sendCommand(command) }
+                        )
+                    } else {
+                        ConnectionScreen(
+                            ipAddress = ipAddress,
+                            port = port,
+                            isConnecting = isConnecting,
+                            onIpChange = { ipAddress = it },
+                            onPortChange = { port = it },
+                            onConnect = { connectToServer() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+    
+    private fun connectToServer() {
+        if (!wifiManager.isValidIPAddress(ipAddress)) {
+            showToast("Invalid IP address format")
+            return
+        }
+        
+        val portNum = port.toIntOrNull()
+        if (portNum == null || portNum !in 1..65535) {
+            showToast("Invalid port number")
+            return
+        }
+        
+        isConnecting = true
+        lifecycleScope.launch {
+            showToast("Connecting to $ipAddress:$port...")
+            
+            wifiManager.connect(ipAddress, portNum).fold(
+                onSuccess = {
+                    isConnected = true
+                    isConnecting = false
+                    showToast("Connected to RoboCar")
+                },
+                onFailure = { error ->
+                    isConnecting = false
+                    showToast("Connection failed: ${error.message}")
+                }
+            )
+        }
+    }
+    
+    private fun disconnectFromServer() {
+        wifiManager.disconnect()
+        isConnected = false
+        showToast("Disconnected")
+    }
+    
+    private fun sendCommand(command: Char) {
+        lifecycleScope.launch {
+            wifiManager.sendCommand(command).fold(
+                onSuccess = {
+                    // Command sent successfully
+                },
+                onFailure = { error ->
+                    showToast("Error: ${error.message}")
+                }
+            )
+        }
+    }
+    
+    private fun showToast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+    
+    override fun onDestroy() {
+        super.onDestroy()
+        wifiManager.disconnect()
+    }
+}
+
+@Composable
+fun ConnectionScreen(
+    ipAddress: String,
+    port: String,
+    isConnecting: Boolean,
+    onIpChange: (String) -> Unit,
+    onPortChange: (String) -> Unit,
+    onConnect: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "RoboCar WiFi Controller",
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 32.dp)
+        )
+        
+        Text(
+            text = "Enter ESP32 IP Address",
+            fontSize = 16.sp,
+            modifier = Modifier.padding(bottom = 16.dp)
+        )
+        
+        OutlinedTextField(
+            value = ipAddress,
+            onValueChange = onIpChange,
+            label = { Text("IP Address") },
+            placeholder = { Text("192.168.4.1") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            enabled = !isConnecting,
+            singleLine = true
+        )
+        
+        OutlinedTextField(
+            value = port,
+            onValueChange = onPortChange,
+            label = { Text("Port") },
+            placeholder = { Text("80") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 32.dp),
+            enabled = !isConnecting,
+            singleLine = true
+        )
+        
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp)
+            ) {
+                Text(
+                    text = "Quick Setup Instructions:",
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                Text("1. Upload ESP32 WiFi code", fontSize = 14.sp)
+                Text("2. ESP32 creates 'RoboCar' WiFi", fontSize = 14.sp)
+                Text("3. Connect phone to 'RoboCar' WiFi", fontSize = 14.sp)
+                Text("4. Enter IP: 192.168.4.1", fontSize = 14.sp)
+                Text("5. Click Connect", fontSize = 14.sp)
+            }
+        }
+        
+        Button(
+            onClick = onConnect,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+            enabled = !isConnecting
+        ) {
+            if (isConnecting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Connecting...")
+            } else {
+                Text("Connect to RoboCar", fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun ControllerScreen(
+    onDisconnect: () -> Unit,
+    onCommand: (Char) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Header
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "RoboCar WiFi Controller",
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 16.dp)
+            )
+            
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .padding(end = 4.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primary
+                    ) {}
+                }
+                Text(
+                    text = "Connected via WiFi",
+                    fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+        }
+        
+        // Control Buttons
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            // Forward Button
+            ControlButton(
+                text = "FORWARD",
+                onClick = { onCommand('F') },
+                modifier = Modifier.padding(bottom = 16.dp)
+            )
+            
+            // Left and Right Buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                ControlButton(
+                    text = "LEFT",
+                    onClick = { onCommand('L') },
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                
+                ControlButton(
+                    text = "RIGHT",
+                    onClick = { onCommand('R') },
+                    modifier = Modifier.weight(1f).padding(start = 8.dp)
+                )
+            }
+            
+            // Backward Button
+            ControlButton(
+                text = "BACKWARD",
+                onClick = { onCommand('B') },
+                modifier = Modifier.padding(vertical = 16.dp)
+            )
+            
+            // Stop Button
+            ControlButton(
+                text = "STOP",
+                onClick = { onCommand('S') },
+                modifier = Modifier.padding(top = 16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error
+                )
+            )
+        }
+        
+        // Disconnect Button
+        OutlinedButton(
+            onClick = onDisconnect,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp)
+        ) {
+            Text("Disconnect")
+        }
+    }
+}
+
+@Composable
+fun ControlButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    colors: ButtonColors = ButtonDefaults.buttonColors()
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(80.dp),
+        colors = colors
+    ) {
+        Text(
+            text = text,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}

@@ -1,0 +1,374 @@
+package com.alaotach.robocar
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import com.alaotach.robocar.ui.theme.RoboCarTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    
+    private lateinit var bluetoothManager: BluetoothManager
+    
+    private var isConnected by mutableStateOf(false)
+    private var pairedDevices by mutableStateOf<List<BluetoothDevice>>(emptyList())
+    private var selectedDevice by mutableStateOf<BluetoothDevice?>(null)
+    private var showDeviceDialog by mutableStateOf(false)
+    
+    // Request Bluetooth enable
+    private val enableBluetoothLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            loadPairedDevices()
+        } else {
+            showToast("Bluetooth is required for this app")
+        }
+    }
+    
+    // Request permissions for Android 12+
+    private val requestPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val allGranted = permissions.values.all { it }
+        if (allGranted) {
+            checkBluetoothAndLoadDevices()
+        } else {
+            showToast("Bluetooth permissions are required")
+        }
+    }
+    
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        
+        bluetoothManager = BluetoothManager(this)
+        
+        setContent {
+            RoboCarTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    if (isConnected) {
+                        ControllerScreen(
+                            onDisconnect = { disconnectDevice() },
+                            onCommand = { command -> sendCommand(command) }
+                        )
+                    } else {
+                        DeviceSelectionScreen(
+                            devices = pairedDevices,
+                            onDeviceSelected = { device -> connectToDevice(device) },
+                            onRefresh = { loadPairedDevices() }
+                        )
+                    }
+                }
+            }
+        }
+        
+        // Request permissions on startup
+        requestBluetoothPermissions()
+    }
+    
+    private fun requestBluetoothPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            requestPermissionsLauncher.launch(
+                arrayOf(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_SCAN
+                )
+            )
+        } else {
+            checkBluetoothAndLoadDevices()
+        }
+    }
+    
+    private fun checkBluetoothAndLoadDevices() {
+        if (!bluetoothManager.isBluetoothAvailable()) {
+            showToast("Bluetooth is not available on this device")
+            return
+        }
+        
+        if (!bluetoothManager.isBluetoothEnabled()) {
+            val enableBtIntent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+            enableBluetoothLauncher.launch(enableBtIntent)
+        } else {
+            loadPairedDevices()
+        }
+    }
+    
+    private fun loadPairedDevices() {
+        pairedDevices = bluetoothManager.getPairedDevices()
+        if (pairedDevices.isEmpty()) {
+            showToast("No paired devices found. Please pair your device first.")
+        }
+    }
+    
+    private fun connectToDevice(device: BluetoothDevice) {
+        lifecycleScope.launch {
+            showToast("Connecting to ${device.name ?: device.address}...")
+            
+            bluetoothManager.connect(device).fold(
+                onSuccess = {
+                    isConnected = true
+                    selectedDevice = device
+                    showToast("Connected to ${device.name ?: device.address}")
+                },
+                onFailure = { error ->
+                    showToast("Error connecting: ${error.message}")
+                }
+            )
+        }
+    }
+    
+    private fun disconnectDevice() {
+        bluetoothManager.disconnect()
+        isConnected = false
+        selectedDevice = null
+        showToast("Disconnected")
+    }
+    
+    private fun sendCommand(command: Char) {
+        lifecycleScope.launch {
+            bluetoothManager.sendCommand(command).fold(
+                onSuccess = {
+                    // Command sent successfully
+                },
+                onFailure = { error ->
+                    showToast("Error sending command: ${error.message}")
+                    disconnectDevice()
+                }
+            )
+        }
+    }
+    
+    private fun showToast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+    
+    override fun onDestroy() {
+        super.onDestroy()
+        bluetoothManager.disconnect()
+    }
+}
+
+@Composable
+fun DeviceSelectionScreen(
+    devices: List<BluetoothDevice>,
+    onDeviceSelected: (BluetoothDevice) -> Unit,
+    onRefresh: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "RoboCar Controller",
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(vertical = 24.dp)
+        )
+        
+        Text(
+            text = "Select a Bluetooth Device",
+            fontSize = 18.sp,
+            modifier = Modifier.padding(bottom = 16.dp)
+        )
+        
+        if (devices.isEmpty()) {
+            Text(
+                text = "No paired devices found.\nPlease pair your HC-05 or ESP32 device in Bluetooth settings.",
+                modifier = Modifier.padding(vertical = 32.dp),
+                style = MaterialTheme.typography.bodyLarge
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                items(devices) { device ->
+                    DeviceItem(
+                        device = device,
+                        onDeviceSelected = onDeviceSelected
+                    )
+                }
+            }
+        }
+        
+        Button(
+            onClick = onRefresh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp)
+        ) {
+            Text("Refresh Devices")
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DeviceItem(
+    device: BluetoothDevice,
+    onDeviceSelected: (BluetoothDevice) -> Unit
+) {
+    Card(
+        onClick = { onDeviceSelected(device) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth()
+        ) {
+            Text(
+                text = device.name ?: "Unknown Device",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = device.address,
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+fun ControllerScreen(
+    onDisconnect: () -> Unit,
+    onCommand: (Char) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Header
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "RoboCar Controller",
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 16.dp)
+            )
+            
+            Text(
+                text = "Connected",
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
+        
+        // Control Buttons
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            // Forward Button
+            ControlButton(
+                text = "FORWARD",
+                onClick = { onCommand('F') },
+                modifier = Modifier.padding(bottom = 16.dp)
+            )
+            
+            // Left and Right Buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                ControlButton(
+                    text = "LEFT",
+                    onClick = { onCommand('L') },
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                
+                ControlButton(
+                    text = "RIGHT",
+                    onClick = { onCommand('R') },
+                    modifier = Modifier.weight(1f).padding(start = 8.dp)
+                )
+            }
+            
+            // Backward Button
+            ControlButton(
+                text = "BACKWARD",
+                onClick = { onCommand('B') },
+                modifier = Modifier.padding(vertical = 16.dp)
+            )
+            
+            // Stop Button
+            ControlButton(
+                text = "STOP",
+                onClick = { onCommand('S') },
+                modifier = Modifier.padding(top = 16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error
+                )
+            )
+        }
+        
+        // Disconnect Button
+        OutlinedButton(
+            onClick = onDisconnect,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp)
+        ) {
+            Text("Disconnect")
+        }
+    }
+}
+
+@Composable
+fun ControlButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    colors: ButtonColors = ButtonDefaults.buttonColors()
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(80.dp),
+        colors = colors
+    ) {
+        Text(
+            text = text,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
